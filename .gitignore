@@ -1,0 +1,39 @@
+# Environment
+.env
+.env.*
+!.env.example
+
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Node
+node_modules/
+renderer/node_modules/
+
+# Renders & media
+renders/
+*.mp4
+*.mp3
+*.wav
+music-library/
+
+# Jobs (ephemeral)
+public/jobs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Misc
+*.bak
+*.bak.*
+playlist-cache.json
+client_secret_*.json
