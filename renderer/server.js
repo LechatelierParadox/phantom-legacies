@@ -89,7 +89,7 @@ app.get('/', (req, res) => {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Renders</title>
+  <title>Sagira · Renders</title>
   <meta http-equiv="refresh" content="15">
   <style>
     body { font-family: system-ui, sans-serif; background: #0d0d1a; color: #eee; margin: 0; padding: 24px; }
@@ -112,8 +112,8 @@ app.get('/', (req, res) => {
   </style>
 </head>
 <body>
-  <h1>Render Library</h1>
-  <div class="subtitle">Auto-refreshes every 15s · Render Server v1.0</div>
+  <h1>@PhantomLegacies · Render Library</h1>
+  <div class="subtitle">Auto-refreshes every 15s · Sagira Render Server v1.0</div>
 
   <div>
     <span class="badge">🟢 ${serveUrl ? 'Ready' : 'Bundling'}</span>
@@ -134,7 +134,7 @@ app.get('/', (req, res) => {
     : `<table><thead><tr><th>File</th><th>Status</th><th>Progress</th><th>Started</th></tr></thead><tbody>${jobRows}</tbody></table>`
   }
 
-  <footer>Remotion Renderer · <a href="/health">/health</a> · <a href="/compositions">/compositions</a> · <a href="/renders">/renders (JSON)</a></footer>
+  <footer>Sagira Remotion Renderer · <a href="/health">/health</a> · <a href="/compositions">/compositions</a> · <a href="/renders">/renders (JSON)</a></footer>
 </body>
 </html>`);
 });

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/root/.openclaw/workspace/skills/phantom-legacies/venv/bin/python3
 """auto_generate.py — Daily auto-pilot: pick topic from morning cache, run pipeline
 Usage: python3 auto_generate.py [--date YYYY-MM-DD] [--count 1] [--pick 1] [--hook-override detail|dramatic]
 Cron: 0 13 * * * (1pm daily, 4 hours after morning_topics)
@@ -19,7 +19,7 @@ SCRIPTS_DIR = Path(__file__).parent
 CACHE_DIR = Path('/tmp')
 
 # Load .env if present
-env_file = Path(os.environ.get("ENV_FILE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")))
+env_file = Path("/root/openclaw/.env")
 if env_file.exists():
     for line in env_file.read_text().splitlines():
         line = line.strip()
@@ -73,7 +73,7 @@ def load_topics(target_date):
         return [], ''
 
 
-def run_pipeline(topic, theme, hook_style, hook_text, skip_ig=False):
+def run_pipeline(topic, theme, hook_style, hook_text, skip_ig=False, visual_mode='stock'):
     """Run pipeline.py for a single topic. Returns (success, result_json, duration)."""
     print(f"\n[auto_generate] {'='*60}", file=sys.stderr, flush=True)
     print(f"[auto_generate] Generating: {topic}", file=sys.stderr, flush=True)
@@ -92,6 +92,8 @@ def run_pipeline(topic, theme, hook_style, hook_text, skip_ig=False):
             cmd += ['--hook-style', hook_style]
         if hook_text:
             cmd += ['--hook-text', hook_text]
+        if visual_mode and visual_mode != 'stock':
+            cmd += ['--visual-mode', visual_mode]
         if skip_ig:
             cmd += ['--skip-ig']
         else:
@@ -137,16 +139,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--date', default=None, help='Date for topic lookup (YYYY-MM-DD)')
     parser.add_argument('--count', type=int, default=1, help='Number of reels to generate (1-3)')
-    parser.add_argument('--pick', type=int, default=1, help='Starting rank to generate (1-3)')
+    parser.add_argument('--pick', type=int, default=1, help='Starting rank to generate (1-4)')
     parser.add_argument('--hook-override', choices=['detail', 'dramatic'], default=None,
                         help='Force hook style (overrides even/odd day auto-selection)')
-    parser.add_argument('--ig-limit', type=int, default=1,
-                        help='Max reels to post to Instagram (default: 2, extras go YouTube-only)')
+    parser.add_argument('--ig-limit', type=int, default=4,
+                        help='Max reels to post to Instagram (default: 4, all reels go to IG)')
     args = parser.parse_args()
 
     target = datetime.strptime(args.date, '%Y-%m-%d').date() if args.date else date.today()
-    count = max(1, min(3, args.count))
-    start_rank = max(1, min(3, args.pick))
+    count = max(1, min(4, args.count))
+    start_rank = max(1, min(4, args.pick))
 
     # Determine hook style: even day -> detail, odd day -> dramatic (or override)
     hook_style = args.hook_override or ('detail' if target.day % 2 == 0 else 'dramatic')
@@ -200,17 +202,23 @@ def main():
         if skip_ig:
             print(f"[auto_generate] Reel rank {actual_rank}: YouTube-only (IG limit = {ig_limit})", file=sys.stderr, flush=True)
 
-        success, result_json, duration = run_pipeline(topic, theme, hook_style, hook_text, skip_ig=skip_ig)
+        # A/B test: odd ranks (1,3) = imagen, even ranks (2,4) = stock
+        # Rank 1: current events + Imagen | Rank 2: current events + Pexels
+        # Rank 3: historical + Imagen   | Rank 4: historical + Pexels
+        visual_mode = 'imagen' if actual_rank % 2 == 1 else 'stock'
+        success, result_json, duration = run_pipeline(topic, theme, hook_style, hook_text, skip_ig=skip_ig, visual_mode=visual_mode)
         results.append({
             'topic': topic,
             'rank': topic_data.get('rank', idx + 1),
             'success': success,
             'duration': duration,
             'hook_style': hook_style,
+            'visual_mode': visual_mode,
             'theme': theme,
             'youtube_url': result_json.get('youtube_url') if success else None,
             'facebook_url': result_json.get('facebook_url') if success else None,
             'twitter_url': result_json.get('twitter_url') if success else None,
+            'instagram_url': result_json.get('instagram_url') if success else None,
             'error': result_json.get('error') if not success else None,
         })
 
@@ -226,6 +234,8 @@ def main():
         line = f"{icon} #{r.get('rank', '?')}: {r['topic'][:60]}"
         if r['success'] and r.get('youtube_url'):
             line += f"\n   YT: {r['youtube_url']}"
+            if r.get("instagram_url"):
+                line += f"\n   IG: {r['instagram_url']}"
             if r.get("facebook_url"):
                 line += f"\n   FB: {r['facebook_url']}"
             if r.get("twitter_url"):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pipeline_health_check.py — VPS-side automated pipeline health check.
 Runs after the last daily pipeline run (cron: 0 19 * * *).
-Posts a health report to Discord #phantom-planning.
+Posts a health report to Discord #phantom-planning and Telegram #system-health.
 Flags: token expiry, failed runs, disk issues, container health.
 """
 import os, sys, json, re, subprocess, urllib.request, urllib.error
@@ -9,10 +9,44 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 # ── Config ──────────────────────────────────────────────────────────────────
-ENV_FILE = os.environ.get("ENV_FILE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
+ENV_FILE = "/root/openclaw/.env"
 LOG_FILE = "/var/log/phantom-auto.log"
 RENDERS_DIR = "/renders"
 DISCORD_WEBHOOK_VAR = "DISCORD_PHANTOM_PLANNING_WEBHOOK"  # from .env
+
+# Telegram — read bot token from Sagira's config at runtime
+OPENCLAW_CONFIG = "/root/.openclaw/openclaw.json"
+TG_GROUP_ID = "-1003486911500"
+TG_SYSTEM_HEALTH_TOPIC = 108
+
+def get_telegram_bot_token():
+    try:
+        with open(OPENCLAW_CONFIG) as f:
+            cfg = json.load(f)
+        return cfg.get("channels", {}).get("telegram", {}).get("botToken", "")
+    except Exception:
+        return ""
+
+def send_telegram(bot_token, message):
+    text = message.replace("**", "")  # Strip markdown for plain text
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    payload = json.dumps({
+        "chat_id": TG_GROUP_ID,
+        "message_thread_id": TG_SYSTEM_HEALTH_TOPIC,
+        "text": text,
+    }).encode()
+    req = urllib.request.Request(
+        url, data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+    try:
+        urllib.request.urlopen(req, timeout=15)
+        return True
+    except Exception as e:
+        print(f"Telegram send failed: {e}", file=sys.stderr)
+        return False
+
 
 def load_env():
     env = {}
@@ -68,7 +102,7 @@ def check_tokens(env):
         if not fb_token:
             results["FB"] = "MISSING"
         else:
-            url = f"https://graph.facebook.com/v22.0/{os.environ.get("FB_PAGE_ID", "YOUR_FB_PAGE_ID")}?fields=name&access_token={fb_token}"
+            url = f"https://graph.facebook.com/v22.0/${FB_PAGE_ID}?fields=name&access_token={fb_token}"
             req = urllib.request.Request(url, headers={"User-Agent": "PL/1.0"})
             urllib.request.urlopen(req, timeout=10)
             results["FB"] = "OK"
@@ -213,6 +247,32 @@ def main():
 
     print(report)
 
+    # Auto-fix: attempt known fixes for detected issues
+    fixable = []
+    for k, v in tokens.items():
+        if v != "OK" and k == "IG":
+            fixable.append("IG")
+    if "NOT RUNNING" in container_status or "ERROR" in container_status:
+        fixable.append("remotion")
+    try:
+        size_val = float(re.sub(r'[^0-9.]', '', disk_size))
+        if disk_size.endswith('G') and size_val > 5:
+            fixable.append("disk")
+    except:
+        pass
+
+    if fixable:
+        print(f"\n[Autofix] Attempting fixes for: {', '.join(fixable)}", file=sys.stderr)
+        try:
+            fix_result = subprocess.run(
+                [sys.executable, os.path.join(os.path.dirname(__file__), "pipeline_autofix.py")] + fixable,
+                capture_output=True, text=True, timeout=180
+            )
+            print(fix_result.stdout, file=sys.stderr)
+            report += f"\n\n**Autofix:** {fix_result.stdout.strip()}"
+        except Exception as e:
+            print(f"[Autofix] Failed to run: {e}", file=sys.stderr)
+
     # Send to Discord
     webhook = env.get(DISCORD_WEBHOOK_VAR, "")
     if webhook:
@@ -221,6 +281,15 @@ def main():
             print("\n[Sent to Discord]", file=sys.stderr)
     else:
         print("\n[No Discord webhook configured — skipping]", file=sys.stderr)
+
+    # Send to Telegram System Health topic
+    tg_token = get_telegram_bot_token()
+    if tg_token:
+        sent_tg = send_telegram(tg_token, report)
+        if sent_tg:
+            print("[Sent to Telegram #system-health]", file=sys.stderr)
+    else:
+        print("[No Telegram bot token found — skipping]", file=sys.stderr)
 
 if __name__ == "__main__":
     main()

@@ -1,7 +1,7 @@
 {
-  "name": "phantom-legacies-renderer",
+  "name": "sagira-remotion",
   "version": "1.0.0",
-  "description": "Remotion render server for short-form video pipelines",
+  "description": "Remotion render server for Sagira / PhantomLegacies",
   "type": "module",
   "scripts": {
     "server": "node server.js",

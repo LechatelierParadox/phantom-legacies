@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
+#!/root/.openclaw/workspace/skills/phantom-legacies/venv/bin/python3
 """gen_script.py — Generate PhantomLegacies reel script via Gemini 2.5 Flash
 Usage: python3 gen_script.py --topic "What if Genghis Khan was defeated?" [--job-id auto] [--hook-style detail|dramatic] [--hook-text "..."]
-Output: script.json in public/jobs/<job-id>/
+Output: script.json in /root/remotion/public/jobs/<job-id>/
 """
 import os, sys, json, argparse, re
 from json_repair import repair_json as _lib_repair_json
@@ -168,7 +168,7 @@ def main():
     timestamp = datetime.now().strftime('%Y%m%d-%H%M')
     job_id = args.job_id if args.job_id != 'auto' else f"{slugify(topic)}-{timestamp}"
 
-    out_dir = args.output_dir or f'public/jobs/{job_id}'
+    out_dir = args.output_dir or f'/root/remotion/public/jobs/{job_id}'
     os.makedirs(out_dir, exist_ok=True)
 
     print(f"[gen_script] Topic: {topic}", file=sys.stderr, flush=True)

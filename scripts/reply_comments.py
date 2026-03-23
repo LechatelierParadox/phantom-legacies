@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/root/.openclaw/workspace/skills/phantom-legacies/venv/bin/python3
 """reply_comments.py — Auto-reply to YouTube comments for engagement
 Usage: python3 reply_comments.py [--max-replies 10] [--dry-run]
        python3 reply_comments.py --pin-question [--dry-run]
@@ -15,7 +15,7 @@ GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
 
 # Load .env
 from pathlib import Path
-env_file = Path(os.environ.get("ENV_FILE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")))
+env_file = Path("/root/openclaw/.env")
 if env_file.exists():
     for line in env_file.read_text().splitlines():
         line = line.strip()

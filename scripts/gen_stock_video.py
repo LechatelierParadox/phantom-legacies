@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/root/.openclaw/workspace/skills/phantom-legacies/venv/bin/python3
 """gen_stock_video.py — Download portrait stock video from Pexels (or Pixabay fallback)
 Usage: python3 gen_stock_video.py --query "mongol cavalry battle" --output /path/clip_00.mp4 [--duration-min 5]
 """
@@ -28,11 +28,13 @@ def search_pexels(query, duration_min=5):
     for video in data.get('videos', []):
         if video.get('duration', 0) < duration_min:
             continue
-        files = sorted(video.get('video_files', []), key=lambda x: x.get('height', 0), reverse=True)
-        for vf in files:
-            w, h = vf.get('width', 0), vf.get('height', 0)
-            if h > w and h >= 720:
-                return vf.get('link')
+        # Prefer 720p-1080p portrait files to avoid 4K downloads that OOM ffmpeg
+        files = video.get('video_files', [])
+        portrait = [vf for vf in files if vf.get('height', 0) > vf.get('width', 0) and vf.get('height', 0) >= 720]
+        # Sort by closeness to 1080p (prefer smaller over larger)
+        portrait.sort(key=lambda vf: abs(vf.get('height', 0) - 1080) + (0 if vf.get('height', 0) <= 1080 else 500))
+        if portrait:
+            return portrait[0].get('link')
     return None
 
 
@@ -84,6 +86,11 @@ def trim_and_resize(src_path, duration, target_w=1080, target_h=1920):
         subprocess.run(cmd, capture_output=True, timeout=120, check=True)
         os.replace(tmp, src_path)
         return True
+    except subprocess.TimeoutExpired:
+        print(f"[gen_stock] ffmpeg trim timed out (120s) — file too large for VPS", file=sys.stderr)
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return False
     except Exception as e:
         print(f"[gen_stock] ffmpeg trim failed: {e}", file=sys.stderr)
         if os.path.exists(tmp):
@@ -116,8 +123,12 @@ def main():
     print(f"[gen_stock] Downloaded {args.output} ({size_kb}KB)", file=sys.stderr, flush=True)
     if args.duration_max > 0:
         print(f"[gen_stock] Trimming to {args.duration_max}s portrait...", file=sys.stderr, flush=True)
-        trim_and_resize(args.output, args.duration_max)
+        ok = trim_and_resize(args.output, args.duration_max)
         size_kb = os.path.getsize(args.output) // 1024
+        if not ok or size_kb > 10240:
+            print(f"[gen_stock] FATAL: trim failed or file still too large ({size_kb}KB). Aborting.", file=sys.stderr, flush=True)
+            print(json.dumps({"error": f"Stock clip trim failed or oversized ({size_kb}KB)"}))
+            sys.exit(1)
     print(f"[gen_stock] Final: {args.output} ({size_kb}KB)", file=sys.stderr, flush=True)
     print(json.dumps({'status': 'ok', 'query': args.query, 'output': args.output, 'size_kb': size_kb}))
 

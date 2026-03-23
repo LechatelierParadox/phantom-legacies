@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"""morning_topics.py — Daily topic proposal: Wikipedia "On This Day" -> Gemini -> 3 ranked ideas
+#!/root/.openclaw/workspace/skills/phantom-legacies/venv/bin/python3
+"""morning_topics.py — Daily topic proposal: Wikipedia "On This Day" -> Gemini -> 4 ranked ideas
 Usage: python3 morning_topics.py [--date YYYY-MM-DD]
 Run daily at 9am via cron. Posts to Discord #phantom-planning.
 Saves topics to /tmp/phantom-topics-{YYYY-MM-DD}.json for auto_generate.py.
@@ -182,13 +182,13 @@ def rank_with_gemini(wiki_events, today_str, theme, trending=None, recent_topics
 
     theme_constraint = ''
     if theme and theme != 'Wildcard':
-        theme_constraint = f'\nCONSTRAINT: Today\'s theme is "{theme}". All 3 topics MUST relate to this theme.'
+        theme_constraint = f'\nCONSTRAINT: Today\'s theme is "{theme}". All 4 topics MUST relate to this theme.'
 
     trending_context = ""
     if trending:
         trending_lines = [f"- {t['title']} ({t['views']:,} views yesterday)" for t in trending]
         trending_context = "\n\nTRENDING ON WIKIPEDIA RIGHT NOW:\n" + chr(10).join(trending_lines) + \
-            "\nIMPORTANT: At least ONE of your 3 topics MUST be inspired by a trending topic above." + \
+            "\nIMPORTANT: Rank 1 MUST be inspired by trending topics or current news headlines above." + \
             "\nTrending topics get 10-50x more views. Geopolitical and conflict-related topics perform especially well."
 
     reddit_context = ""
@@ -219,7 +219,11 @@ Wikipedia -- On This Day:
     prompt = f"""{context}
 
 You are the content strategist for @PhantomLegacies, a faceless alt-history Instagram channel.
-Generate exactly 3 "What if?" reel topic ideas ranked by VIRALITY potential.
+Generate exactly 4 "What if?" reel topic ideas with this MANDATORY structure:
+- RANK 1 (CURRENT EVENTS A): Must be tied to a headline from the last 7 days. Geopolitical, military, or conflict-related. This is the channel's growth engine.
+- RANK 2 (CURRENT EVENTS B): A DIFFERENT current events what-if, also tied to recent news. Must be a distinct topic from Rank 1.
+- RANK 3 (HISTORICAL A): A classic alt-history scenario from any era. Use Wikipedia "On This Day" or broader knowledge.
+- RANK 4 (HISTORICAL B): A DIFFERENT historical what-if. Must be a distinct topic/era from Rank 3.
 
 RANKING PRIORITY (from real channel data — follow this strictly):
 1. SUPERPOWER / NATION-VS-NATION confrontations (avg 600+ views) — US vs China, NATO vs Russia, Cold War escalations
@@ -240,7 +244,7 @@ LESSON: Always lean into conflict, war, and geopolitical drama. Even "Science" t
 Use the Wikipedia events as inspiration but you may also draw from broader historical knowledge.
 Prefer dramatic turning points, famous figures, and visually compelling scenarios.
 
-MATCHUP FORMAT (REQUIRED — at least 2 of 3 must be X-vs-Y matchup or direct confrontation format):
+MATCHUP FORMAT (REQUIRED — at least 2 of 4 must be X-vs-Y matchup or direct confrontation format):
 A matchup is a hypothetical X vs Y confrontation or comparison, e.g.:
 - Could a Roman legion defeat a medieval English army?
 - What if Napoleon had modern artillery at Waterloo?
@@ -259,14 +263,15 @@ For each topic, generate TWO hook variants:
 - hook_dramatic: A dramatic, provocative hook that creates tension or emotional impact (e.g., "The deadliest weapon in history wasn't a sword")
 
 For topics with rich enough material, set "series": true (can be covered in 2-3 parts across multiple days).
-Most topics should be "series": false (single reel). At most 1 of the 3 topics should be a series candidate.
+Most topics should be "series": false (single reel). At most 1 of the 4 topics should be a series candidate.
 
 Return ONLY valid JSON:
 {{
   "topics": [
     {{"rank": 1, "topic": "What if X happened?", "hook_detail": "Factual hook...", "hook_dramatic": "Dramatic hook...", "hook": "Best one-liner", "source": "Why timely", "appeal": "Why this works", "series": false, "matchup": false}},
     {{"rank": 2, ...}},
-    {{"rank": 3, ...}}
+    {{"rank": 3, ...}},
+    {{"rank": 4, ...}}
   ],
   "date": "{today_str}"
 }}"""
@@ -312,8 +317,8 @@ Return ONLY valid JSON:
                 )
             result = _try_parse(response.text)
             # Validate we got topics
-            if not result.get('topics') or len(result['topics']) < 2:
-                raise ValueError(f"Only {len(result.get('topics', []))} topics (need 3)")
+            if not result.get('topics') or len(result['topics']) < 4:
+                raise ValueError(f"Only {len(result.get('topics', []))} topics (need 4)")
             return result
         except Exception as e:
             last_error = e
@@ -324,7 +329,7 @@ Return ONLY valid JSON:
 
 def format_discord(topics_data, today_str, theme):
     topics = topics_data.get('topics', [])
-    emojis = ['1\ufe0f\u20e3', '2\ufe0f\u20e3', '3\ufe0f\u20e3']
+    emojis = ['1️⃣', '2️⃣', '3️⃣', '4️⃣']
     theme_label = f" | Theme: **{theme}**" if theme else ""
     lines = [f"Good morning! Here are today's reel ideas ({today_str}{theme_label}):\n"]
     for t in topics:
@@ -336,7 +341,7 @@ def format_discord(topics_data, today_str, theme):
         if t.get('series'):
             lines.append(f"   📺 **Series candidate** — can be 2-3 parts")
         lines.append(f"   _{t.get('source')}_\n")
-    lines.append("Reply **1**, **2**, or **3** to generate. Or: `make a reel: [your topic]`")
+    lines.append("Reply **1**, **2**, **3**, or **4** to generate. Or: `make a reel: [your topic]`")
     lines.append("_Auto-generates #1 in 4 hours if no reply._")
     return '\n'.join(lines)
 

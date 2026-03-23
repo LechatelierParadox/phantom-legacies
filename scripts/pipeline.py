@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
+#!/root/.openclaw/workspace/skills/phantom-legacies/venv/bin/python3
 """pipeline.py — PhantomLegacies main pipeline orchestrator
-Usage: python3 pipeline.py --topic "What if Caesar survived?" [--provider hybrid|openai|gemini] [--theme Military] [--hook-style detail|dramatic] [--hook-text "..."]
-Providers: hybrid=Pexels stock+Sora AI (~$0.40), openai=pure Sora (~$2.74), gemini=pure Veo (~$9.82)
+Usage: python3 pipeline.py --topic "What if Caesar survived?" [--provider hybrid|openai|gemini|fal|kling] [--theme Military] [--hook-style detail|dramatic] [--hook-text "..."]
+Providers: hybrid=Pexels stock+Kling AI (~$0.15), openai=pure Sora (~$2.74), gemini=pure Veo (~$9.82), kling=pure Kling (~$0.87), fal=pure LTX 2.3 (~$1.80)
 """
 import os, sys, json, argparse, subprocess, time, concurrent.futures, urllib.request, urllib.error
 from pathlib import Path
@@ -10,14 +10,14 @@ from glob import glob
 SCRIPTS_DIR = Path(__file__).parent
 
 # Load .env if present
-env_file = Path(os.environ.get("ENV_FILE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")))
+env_file = Path("/root/openclaw/.env")
 if env_file.exists():
     for line in env_file.read_text().splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip())
-JOBS_BASE = Path(os.environ.get('JOBS_DIR', 'public/jobs'))
+JOBS_BASE = Path('/root/remotion/public/jobs')
 
 
 # -- Discord Notifications --
@@ -141,6 +141,9 @@ def notion_update(page_id, props):
         print(f"[pipeline] Notion update failed: {e}", file=sys.stderr)
 
 
+# Global step timing ledger
+_step_timings = []
+
 def run_script(name, script_args, label=None):
     """Run a pipeline script and return its parsed JSON stdout."""
     label = label or name
@@ -149,6 +152,7 @@ def run_script(name, script_args, label=None):
     t0 = time.time()
     proc = subprocess.run(cmd, capture_output=True, text=True, env=os.environ.copy())
     elapsed = round(time.time() - t0, 1)
+    _step_timings.append((label, elapsed))
     for line in (proc.stderr or '').strip().split('\n'):
         if line.strip():
             print(f"    {line}", file=sys.stderr, flush=True)
@@ -178,6 +182,19 @@ def run_script(name, script_args, label=None):
     return out
 
 
+def print_timing_summary():
+    """Print a breakdown of time spent in each pipeline step."""
+    if not _step_timings:
+        return
+    total = sum(t for _, t in _step_timings)
+    print(f"\n[pipeline] === Step Timing Breakdown ({total:.0f}s total) ===", file=sys.stderr, flush=True)
+    for label, elapsed in _step_timings:
+        pct = (elapsed / total * 100) if total > 0 else 0
+        bar = '#' * int(pct / 3)
+        print(f"  {elapsed:>7.1f}s ({pct:4.1f}%) {bar} {label}", file=sys.stderr, flush=True)
+    print(f"[pipeline] === End Timing ===\n", file=sys.stderr, flush=True)
+
+
 
 def reshare_to_story(media_id, permalink):
     """Reshare an IG reel to Stories for additional algorithmic boost.
@@ -201,7 +218,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--topic', required=True)
     parser.add_argument('--job-id', default='auto')
-    parser.add_argument('--provider', default='hybrid', choices=['hybrid', 'openai', 'gemini'])
+    parser.add_argument('--provider', default='hybrid', choices=['hybrid', 'openai', 'gemini', 'fal', 'kling'])
     parser.add_argument('--skip-ai-video', action='store_true', help='Skip Sora/Veo calls (use stock only)')
     parser.add_argument('--skip-upload', action='store_true', help='Skip YouTube/Instagram upload')
     parser.add_argument('--skip-ig', action='store_true', help='Skip Instagram upload + carousel (YouTube only)')
@@ -212,9 +229,15 @@ def main():
     parser.add_argument('--hook-style', choices=['detail', 'dramatic'], default=None, help='A/B hook style')
     parser.add_argument('--hook-text', default=None, help='Pre-generated hook text for scene 0')
     parser.add_argument('--variant', default=None, help='Visual variant (classic/crimson/frost/ember)')
+    parser.add_argument('--visual-mode', default='stock', choices=['stock', 'imagen', 'auto'],
+                        help='Visual source: stock=Pexels, imagen=Imagen 4.0 AI, auto=random')
     args = parser.parse_args()
 
-    video_provider = 'veo' if args.provider == 'gemini' else 'sora'
+    provider_video_map = {
+        'gemini': 'veo', 'openai': 'sora', 'hybrid': 'kling',
+        'fal': 'fal', 'kling': 'kling',
+    }
+    video_provider = provider_video_map.get(args.provider, 'kling')
     tts_provider = 'openai' if args.provider == 'openai' else 'gemini'
 
     print(f"\n[pipeline] === PhantomLegacies Pipeline ===", file=sys.stderr, flush=True)
@@ -243,6 +266,7 @@ def main():
     youtube_url = None
     twitter_url = None
     ig_media_id = None
+    instagram_url = None
     carousel_permalink = None
     facebook_url = None
 
@@ -285,15 +309,8 @@ def main():
             script = json.load(f)
         scenes = script.get('scenes', [])
 
-        # Step 4b: Generate platform captions early (needed for multi-platform uploads)
-        caption_path = job_dir / 'caption.json'
-        if not caption_path.exists():
-            try:
-                run_script('gen_caption.py', ['--job-dir', str(job_dir)], 'Platform captions (Gemini)')
-            except Exception as e:
-                print(f"[pipeline] Caption generation failed (non-fatal): {e}", file=sys.stderr, flush=True)
-
-        # Step 5-7: Assets in parallel (video clips, images, music)
+        # Step 4b+5-7: Assets, music, AND captions in parallel
+        # Caption generation only needs script.json (not TTS), so it runs alongside assets
         video_cost = 0.0
         errors = []
 
@@ -302,6 +319,28 @@ def main():
             idx = scene['index']
             stype = scene.get('type')
             vmode = scene.get('video_mode')
+
+            # A/B test: if visual_mode is 'imagen', generate AI image instead of video
+            visual_mode = getattr(args, 'visual_mode', 'stock')
+            if visual_mode == 'auto':
+                import random
+                visual_mode = random.choice(['stock', 'imagen'])
+
+            if visual_mode == 'imagen' and stype == 'video':
+                # Convert video scene to AI-generated image
+                out_path = str(job_dir / f'still_{idx:02d}.png')
+                prompt = scene.get('visualDescription', '') or scene.get('searchQuery', 'cinematic historical scene')
+                try:
+                    run_script('gen_image_imagen.py',
+                        ['--prompt', prompt, '--output', out_path],
+                        f'Imagen 4.0 s{idx}')
+                    scene['type'] = 'image'
+                    scene['src'] = f'still_{idx:02d}.png'
+                    scene['visual_source'] = 'imagen'
+                    return
+                except RuntimeError as e:
+                    print(f"[pipeline] Imagen s{idx} failed, falling back to stock: {e}", file=sys.stderr, flush=True)
+                    # Fall through to stock video path below
 
             if stype == 'video':
                 out_path = str(job_dir / f'clip_{idx:02d}.mp4')
@@ -356,9 +395,18 @@ def main():
                 ['--prompt', prompt, '--output', str(job_dir / 'music.mp3'), '--duration', '30'],
                 'Music (ElevenLabs)')
 
-        print(f"[pipeline] Starting parallel asset generation ({len(scenes)} scenes + music)...", file=sys.stderr, flush=True)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
-            futs = [ex.submit(process_scene, s) for s in scenes] + [ex.submit(gen_music)]
+        def gen_captions():
+            """Generate platform captions (IG, Twitter, FB text) from script."""
+            caption_path = job_dir / 'caption.json'
+            if not caption_path.exists():
+                try:
+                    run_script('gen_caption.py', ['--job-dir', str(job_dir)], 'Platform captions (Gemini)')
+                except Exception as e:
+                    print(f"[pipeline] Caption generation failed (non-fatal): {e}", file=sys.stderr, flush=True)
+
+        print(f"[pipeline] Starting parallel asset generation ({len(scenes)} scenes + music + captions)...", file=sys.stderr, flush=True)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            futs = [ex.submit(process_scene, s) for s in scenes] + [ex.submit(gen_music), ex.submit(gen_captions)]
             for f in concurrent.futures.as_completed(futs):
                 try:
                     f.result()
@@ -413,11 +461,11 @@ def main():
                     print(f"[pipeline] R2 URL: {render_url}", file=sys.stderr, flush=True)
                 except Exception as e:
                     print(f"[pipeline] R2 upload failed, falling back to VPS URL: {e}", file=sys.stderr, flush=True)
-                    render_url = 'os.environ.get('RENDER_HOST', 'http://localhost:3001')/renders/' + render_filename
+                    render_url = 'http://${VPS_IP:-localhost}/renders/' + render_filename
             else:
-                render_url = 'os.environ.get('RENDER_HOST', 'http://localhost:3001')' + render_url if render_url.startswith('/') else render_url
+                render_url = 'http://${VPS_IP:-localhost}' + render_url if render_url.startswith('/') else render_url
         elif render_url and render_url.startswith('/'):
-            render_url = 'os.environ.get('RENDER_HOST', 'http://localhost:3001')' + render_url
+            render_url = 'http://${VPS_IP:-localhost}' + render_url
         render_time = render_out.get('render_time_seconds', 0)
 
         # Duration gate: verify render is under 59s (YouTube Shorts limit = 60s)
@@ -444,40 +492,7 @@ def main():
             'Render URL': {'url': render_url if render_url else None},
         })
 
-        # Step 9: YouTube upload (non-blocking — warn on failure)
-        if not args.skip_upload and os.environ.get('YOUTUBE_REFRESH_TOKEN'):
-            try:
-                yt_out = run_script('upload_youtube.py', ['--job-id', job_id], 'YouTube upload')
-                youtube_url = yt_out.get('url')
-                print(f"[pipeline] YouTube: {youtube_url}", file=sys.stderr, flush=True)
-
-                # Auto-comment on YouTube Short for engagement
-                if youtube_url:
-                    try:
-                        video_id = youtube_url.rstrip('/').split('/')[-1]
-                        run_script('post_comment.py', ['--video-id', video_id, '--topic', args.topic], 'YouTube comment')
-                    except Exception as e:
-                        print(f"[pipeline] YouTube comment failed (non-fatal): {e}", file=sys.stderr, flush=True)
-                    # Generate and upload custom thumbnail
-                    try:
-                        run_script('gen_thumbnail.py', [
-                            '--job-id', job_id,
-                            '--upload', '--video-id', video_id
-                        ], 'Thumbnail gen + upload')
-                    except Exception as e:
-                        print(f"[pipeline] Thumbnail failed (non-fatal): {e}", file=sys.stderr, flush=True)
-                    # Add to themed YouTube playlist
-                    if args.theme:
-                        try:
-                            run_script('manage_playlists.py', [
-                                '--add', '--video-id', video_id, '--theme', args.theme
-                            ], f'Playlist add ({args.theme})')
-                        except Exception as e:
-                            print(f"[pipeline] Playlist add failed (non-fatal): {e}", file=sys.stderr, flush=True)
-            except Exception as e:
-                print(f"[pipeline] YouTube upload failed (non-fatal): {e}", file=sys.stderr, flush=True)
-                errors.append(f"YouTube upload: {e}")
-        # Load platform captions for all platforms (FB, Twitter use these even when IG is skipped)
+        # Load platform captions for all platforms
         ig_caption_text = ""
         caption_path_pre = job_dir / 'caption.json'
         if caption_path_pre.exists():
@@ -488,10 +503,50 @@ def main():
             except Exception:
                 pass
 
-        # Step 10: Instagram upload (non-blocking — warn on failure)
-        if not args.skip_upload and not args.skip_ig and os.environ.get('IG_ACCESS_TOKEN'):
+        # === PARALLEL UPLOADS ===
+        # Batch 1: YouTube + IG + Facebook run concurrently (no dependencies between them)
+        # Batch 2: Twitter (needs youtube_url) + Carousel (needs IG result) run after batch 1
+
+        def upload_youtube():
+            """Upload to YouTube + post-upload tasks (comment, thumbnail, playlist)."""
+            nonlocal youtube_url
+            if args.skip_upload or not os.environ.get('YOUTUBE_REFRESH_TOKEN'):
+                return
             try:
-                # Generate caption first if not done yet
+                yt_out = run_script('upload_youtube.py', ['--job-id', job_id], 'YouTube upload')
+                youtube_url = yt_out.get('url')
+                print(f"[pipeline] YouTube: {youtube_url}", file=sys.stderr, flush=True)
+
+                if youtube_url:
+                    video_id = youtube_url.rstrip('/').split('/')[-1]
+                    # Sub-tasks run sequentially within this thread
+                    try:
+                        run_script('post_comment.py', ['--video-id', video_id, '--topic', args.topic], 'YouTube comment')
+                    except Exception as e:
+                        print(f"[pipeline] YouTube comment failed (non-fatal): {e}", file=sys.stderr, flush=True)
+                    try:
+                        run_script('gen_thumbnail.py', [
+                            '--job-id', job_id, '--upload', '--video-id', video_id
+                        ], 'Thumbnail gen + upload')
+                    except Exception as e:
+                        print(f"[pipeline] Thumbnail failed (non-fatal): {e}", file=sys.stderr, flush=True)
+                    if args.theme:
+                        try:
+                            run_script('manage_playlists.py', [
+                                '--add', '--video-id', video_id, '--theme', args.theme
+                            ], f'Playlist add ({args.theme})')
+                        except Exception as e:
+                            print(f"[pipeline] Playlist add failed (non-fatal): {e}", file=sys.stderr, flush=True)
+            except Exception as e:
+                print(f"[pipeline] YouTube upload failed (non-fatal): {e}", file=sys.stderr, flush=True)
+                errors.append(f"YouTube upload: {e}")
+
+        def upload_instagram():
+            """Upload reel to Instagram."""
+            nonlocal ig_media_id, instagram_url, ig_caption_text
+            if args.skip_upload or args.skip_ig or not os.environ.get('IG_ACCESS_TOKEN'):
+                return
+            try:
                 caption_path = job_dir / 'caption.json'
                 if not caption_path.exists():
                     run_script('gen_caption.py', ['--job-dir', str(job_dir)], 'IG caption (for upload)')
@@ -499,88 +554,74 @@ def main():
                 with open(caption_path) as f:
                     cap_data = json.load(f)
                 ig_caption_text = cap_data.get('instagram_caption', '') or script.get('instagram_caption', '')
-                ig_caption_text = ig_caption_text.replace('**', '')  # Strip markdown bold for IG
+                ig_caption_text = ig_caption_text.replace('**', '')
                 ig_hashtags = ' '.join(cap_data.get('hashtags', script.get('hashtags', [])))
                 full_caption = f"{ig_caption_text}\n\n{ig_hashtags}".strip()
 
                 ig_out = run_script('upload_instagram.py', [
-                    '--job-id', job_id,
-                    '--caption', full_caption,
-                    '--render-url', render_url,
+                    '--job-id', job_id, '--caption', full_caption, '--render-url', render_url,
                 ], 'Instagram upload')
                 ig_media_id = ig_out.get('media_id')
+                instagram_url = ig_out.get("permalink", "")
                 print(f"[pipeline] Instagram: {ig_out.get('permalink', ig_media_id)}", file=sys.stderr, flush=True)
-                # Reshare reel to Instagram Story for extra reach
                 if ig_media_id:
                     try:
-                        ig_permalink = ig_out.get('permalink', '')
-                        reshare_to_story(ig_media_id, ig_permalink)
+                        reshare_to_story(ig_media_id, ig_out.get('permalink', ''))
                     except Exception as e:
                         print(f"[pipeline] IG Story reshare failed (non-fatal): {e}", file=sys.stderr, flush=True)
             except Exception as e:
                 print(f"[pipeline] Instagram upload failed (non-fatal): {e}", file=sys.stderr, flush=True)
                 errors.append(f"Instagram upload: {e}")
-        # Step 10b: Carousel generation + IG upload (non-blocking)
-        carousel_permalink = None
-        if not args.skip_upload and not args.skip_ig and args.carousel and os.environ.get('IG_ACCESS_TOKEN') and os.environ.get('R2_ACCESS_KEY_ID'):
+
+        def upload_facebook():
+            """Upload reel to Facebook."""
+            nonlocal facebook_url
+            if args.skip_upload or args.skip_fb or not os.environ.get("FB_PAGE_ACCESS_TOKEN"):
+                return
             try:
-                script_json_path = str(job_dir / 'script.json')
-                carousel_out = run_script('gen_carousel.py', [
-                    '--job-id', job_id,
-                    '--topic', args.topic,
-                    '--script-json', script_json_path,
-                ], 'Carousel generation')
-
-                slide_count = carousel_out.get('slide_count', 0)
-                if slide_count >= 2:
-                    # Upload each slide to R2
-                    slide_urls = []
-                    slide_files = sorted(glob(str(job_dir / 'slides' / 'slide_*.jpg')))
-                    for sf in slide_files:
-                        try:
-                            fname = os.path.basename(sf)
-                            r2_slide = run_script('upload_to_r2.py', [
-                                '--file', sf,
-                                '--key', f'carousel/{job_id}/{fname}',
-                            ], f'R2 slide ({fname})')
-                            url = r2_slide.get('url', '')
-                            if url:
-                                slide_urls.append(url)
-                        except Exception as e:
-                            print(f"[pipeline] R2 slide upload failed: {e}", file=sys.stderr, flush=True)
-
-                    if len(slide_urls) >= 2:
-                        # Build carousel caption
-                        carousel_caption_parts = []
-                        hook_raw = script.get('hook', args.topic); hook_text = hook_raw.get('text', str(hook_raw)) if isinstance(hook_raw, dict) else str(hook_raw)
-                        carousel_caption_parts.append(hook_text)
-                        carousel_caption_parts.append('')
-                        carousel_caption_parts.append('Swipe to explore this alternate timeline \u2192')
-                        carousel_caption_parts.append('')
-                        ig_hashtags = ' '.join(script.get('hashtags', ['#AlternateHistory', '#WhatIf', '#History']))
-                        carousel_caption_parts.append(ig_hashtags)
-                        carousel_caption = '\n'.join(carousel_caption_parts)
-
-                        c_out = run_script('upload_instagram.py', [
-                            '--job-id', job_id,
-                            '--caption', carousel_caption,
-                            '--carousel-urls', ','.join(slide_urls),
-                        ], 'IG carousel upload')
-                        carousel_permalink = c_out.get('permalink')
-                        print(f"[pipeline] Carousel: {carousel_permalink}", file=sys.stderr, flush=True)
-                    else:
-                        print(f"[pipeline] Not enough slides uploaded ({len(slide_urls)}), skipping carousel", file=sys.stderr, flush=True)
-                else:
-                    print(f"[pipeline] Not enough slides generated ({slide_count}), skipping carousel", file=sys.stderr, flush=True)
+                _hook_fb = script.get("hook", "")
+                fb_caption = ig_caption_text if ig_caption_text else (_hook_fb.get("text", args.topic) if isinstance(_hook_fb, dict) else (_hook_fb or args.topic))
+                fb_caption = str(fb_caption) if not isinstance(fb_caption, str) else fb_caption
+                fb_caption = fb_caption.replace('**', '')
+                try:
+                    _fb_cap_path = job_dir / 'caption.json'
+                    if _fb_cap_path.exists():
+                        with open(_fb_cap_path) as _fcf:
+                            _fb_cap_data = json.load(_fcf)
+                        _fb_tags = ' '.join(_fb_cap_data.get('hashtags', []))
+                        if _fb_tags:
+                            fb_caption = fb_caption + "\n\nFollow @PhantomLegacies for daily alt-history\n\n" + _fb_tags
+                except Exception:
+                    pass
+                fb_out = run_script("upload_facebook.py", [
+                    "--job-id", job_id, "--caption", fb_caption, "--render-url", render_url,
+                ], "Facebook Reel upload")
+                facebook_url = fb_out.get("permalink", "")
+                if facebook_url:
+                    print(f"[pipeline] Facebook: {facebook_url}", file=sys.stderr, flush=True)
             except Exception as e:
-                print(f"[pipeline] Carousel failed (non-fatal): {e}", file=sys.stderr, flush=True)
-                errors.append(f"Carousel: {e}")
+                print(f"[pipeline] Facebook upload failed (non-fatal): {e}", file=sys.stderr, flush=True)
+                errors.append(f"Facebook upload: {e}")
 
+        # Batch 1: YouTube, IG, Facebook in parallel
+        print(f"[pipeline] Starting parallel uploads (YT + IG + FB)...", file=sys.stderr, flush=True)
+        upload_t0 = time.time()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+            upload_futs = [ex.submit(upload_youtube), ex.submit(upload_instagram), ex.submit(upload_facebook)]
+            for f in concurrent.futures.as_completed(upload_futs):
+                try:
+                    f.result()
+                except Exception as e:
+                    print(f"[pipeline] Upload warning: {e}", file=sys.stderr, flush=True)
+                    errors.append(str(e))
 
-        # Step 11: Twitter/X upload (non-blocking — warn on failure)
-        if not args.skip_upload and os.environ.get('X_API_KEY'):
+        # Batch 2: Twitter (needs youtube_url) + Carousel (needs IG) — in parallel
+        def upload_twitter():
+            """Upload to Twitter/X (needs youtube_url from batch 1)."""
+            nonlocal twitter_url
+            if args.skip_upload or not os.environ.get('X_API_KEY'):
+                return
             try:
-                # Use platform-specific text if available
                 caption_path_tw = job_dir / 'caption.json'
                 _hook_tw = script.get('hook', '')
                 tw_text = _hook_tw.get('text', args.topic) if isinstance(_hook_tw, dict) else (_hook_tw or args.topic)
@@ -593,14 +634,13 @@ def main():
                         pass
                 tw_text = str(tw_text) if not isinstance(tw_text, str) else tw_text
                 tw_args = ["--text", tw_text]
-                # Pass topic-specific hashtags from gen_caption.py
                 _tw_hashtags = None
                 if caption_path_tw.exists():
                     try:
                         with open(caption_path_tw) as _thf:
                             _tw_tags = json.load(_thf).get('hashtags', [])
                         if _tw_tags:
-                            _tw_hashtags = ' '.join(_tw_tags[:3])  # Max 3 for Twitter brevity
+                            _tw_hashtags = ' '.join(_tw_tags[:3])
                     except Exception:
                         pass
                 if _tw_hashtags:
@@ -617,10 +657,64 @@ def main():
                 print(f"[pipeline] Twitter upload failed (non-fatal): {e}", file=sys.stderr, flush=True)
                 errors.append(f"Twitter upload: {e}")
 
+        def upload_carousel():
+            """Generate and upload IG carousel (needs IG result from batch 1)."""
+            nonlocal carousel_permalink, instagram_url
+            if args.skip_upload or args.skip_ig or not args.carousel or not os.environ.get('IG_ACCESS_TOKEN') or not os.environ.get('R2_ACCESS_KEY_ID'):
+                return
+            try:
+                script_json_path = str(job_dir / 'script.json')
+                carousel_out = run_script('gen_carousel.py', [
+                    '--job-id', job_id, '--topic', args.topic, '--script-json', script_json_path,
+                ], 'Carousel generation')
 
+                slide_count = carousel_out.get('slide_count', 0)
+                if slide_count >= 2:
+                    slide_urls = []
+                    slide_files = sorted(glob(str(job_dir / 'slides' / 'slide_*.jpg')))
+                    for sf in slide_files:
+                        try:
+                            fname = os.path.basename(sf)
+                            r2_slide = run_script('upload_to_r2.py', [
+                                '--file', sf, '--key', f'carousel/{job_id}/{fname}',
+                            ], f'R2 slide ({fname})')
+                            url = r2_slide.get('url', '')
+                            if url:
+                                slide_urls.append(url)
+                        except Exception as e:
+                            print(f"[pipeline] R2 slide upload failed: {e}", file=sys.stderr, flush=True)
 
-        # Step 12: TikTok upload (non-blocking — warn on failure)
-        if not args.skip_upload and os.environ.get("TIKTOK_ACCESS_TOKEN"):
+                    if len(slide_urls) >= 2:
+                        carousel_caption_parts = []
+                        hook_raw = script.get('hook', args.topic)
+                        hook_text = hook_raw.get('text', str(hook_raw)) if isinstance(hook_raw, dict) else str(hook_raw)
+                        carousel_caption_parts.append(hook_text)
+                        carousel_caption_parts.append('')
+                        carousel_caption_parts.append('Swipe to explore this alternate timeline \u2192')
+                        carousel_caption_parts.append('')
+                        ig_hashtags = ' '.join(script.get('hashtags', ['#AlternateHistory', '#WhatIf', '#History']))
+                        carousel_caption_parts.append(ig_hashtags)
+                        carousel_caption = '\n'.join(carousel_caption_parts)
+
+                        c_out = run_script('upload_instagram.py', [
+                            '--job-id', job_id, '--caption', carousel_caption,
+                            '--carousel-urls', ','.join(slide_urls),
+                        ], 'IG carousel upload')
+                        carousel_permalink = c_out.get('permalink')
+                        instagram_url = instagram_url or c_out.get("permalink", "")
+                        print(f"[pipeline] Carousel: {carousel_permalink}", file=sys.stderr, flush=True)
+                    else:
+                        print(f"[pipeline] Not enough slides uploaded ({len(slide_urls)}), skipping carousel", file=sys.stderr, flush=True)
+                else:
+                    print(f"[pipeline] Not enough slides generated ({slide_count}), skipping carousel", file=sys.stderr, flush=True)
+            except Exception as e:
+                print(f"[pipeline] Carousel failed (non-fatal): {e}", file=sys.stderr, flush=True)
+                errors.append(f"Carousel: {e}")
+
+        def upload_tiktok():
+            """Upload to TikTok."""
+            if args.skip_upload or not os.environ.get("TIKTOK_ACCESS_TOKEN"):
+                return
             try:
                 tk_args = ["--job-id", job_id]
                 if render_file:
@@ -633,36 +727,18 @@ def main():
                 print(f"[pipeline] TikTok upload failed (non-fatal): {e}", file=sys.stderr, flush=True)
                 errors.append(f"TikTok upload: {e}")
 
-        # Step 12b: Facebook Reel upload (non-blocking — warn on failure)
-        if not args.skip_upload and not args.skip_fb and os.environ.get("FB_PAGE_ACCESS_TOKEN"):
-            try:
-                # Use same R2 URL as IG reel upload
-                _hook_fb = script.get("hook", "")
-                fb_caption = ig_caption_text if ig_caption_text else (_hook_fb.get("text", args.topic) if isinstance(_hook_fb, dict) else (_hook_fb or args.topic))
-                fb_caption = str(fb_caption) if not isinstance(fb_caption, str) else fb_caption
-                fb_caption = fb_caption.replace('**', '')  # Strip markdown bold for FB
-                # Append hashtags and CTA for FB discovery
+        # Batch 2: Twitter + Carousel + TikTok in parallel
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+            batch2_futs = [ex.submit(upload_twitter), ex.submit(upload_carousel), ex.submit(upload_tiktok)]
+            for f in concurrent.futures.as_completed(batch2_futs):
                 try:
-                    _fb_cap_path = job_dir / 'caption.json'
-                    if _fb_cap_path.exists():
-                        with open(_fb_cap_path) as _fcf:
-                            _fb_cap_data = json.load(_fcf)
-                        _fb_tags = ' '.join(_fb_cap_data.get('hashtags', []))
-                        if _fb_tags:
-                            fb_caption = fb_caption + "\n\nFollow @PhantomLegacies for daily alt-history\n\n" + _fb_tags
-                except Exception:
-                    pass
-                fb_out = run_script("upload_facebook.py", [
-                    "--job-id", job_id,
-                    "--caption", fb_caption,
-                    "--render-url", render_url,
-                ], "Facebook Reel upload")
-                facebook_url = fb_out.get("permalink", "")
-                if facebook_url:
-                    print(f"[pipeline] Facebook: {facebook_url}", file=sys.stderr, flush=True)
-            except Exception as e:
-                print(f"[pipeline] Facebook upload failed (non-fatal): {e}", file=sys.stderr, flush=True)
-                errors.append(f"Facebook upload: {e}")
+                    f.result()
+                except Exception as e:
+                    print(f"[pipeline] Upload warning: {e}", file=sys.stderr, flush=True)
+                    errors.append(str(e))
+
+        upload_elapsed = round(time.time() - upload_t0, 1)
+        print(f"[pipeline] All uploads complete ({upload_elapsed}s)", file=sys.stderr, flush=True)
 
         # Step 13: Caption (if not already generated for IG)
         caption_path = job_dir / 'caption.json'
@@ -734,6 +810,9 @@ Render: {render_time}s
             discord_msg += f"\n{len(errors)} warning(s): {'; '.join(errors[:3])}"
         discord_notify('DISCORD_PHANTOM_RENDERS_WEBHOOK', discord_msg)
 
+        # Print timing breakdown for performance analysis
+        print_timing_summary()
+
         print(json.dumps({
             'status': 'ok', 'job_id': job_id, 'render_url': render_url,
             'render_time_seconds': render_time, 'cost': total_cost,
@@ -743,6 +822,7 @@ Render: {render_time}s
             'ig_media_id': ig_media_id,
             'carousel_permalink': carousel_permalink,
             'facebook_url': facebook_url,
+            'instagram_url': instagram_url,
             'theme': args.theme,
             'hook_style': args.hook_style,
             'delivery_message': delivery.strip(),
